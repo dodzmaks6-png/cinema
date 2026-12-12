@@ -378,4 +378,409 @@
     updateAuth(session?.user || null);
 
     sb.auth.onAuthStateChange((_ev, session) => {
-      updateAuth(session
+      updateAuth(session?.user || null);
+      renderReviews();
+      loadRecommendations();
+    });
+
+    await loadReviews();
+    await loadRecommendations();
+  }
+
+  function updateAuth(user) {
+    currentUser = user;
+    const authArea = document.getElementById('authArea');
+    const searchWrap = document.getElementById('searchWrapper');
+
+    if (user) {
+      authArea.innerHTML = `<button class="btn" style="width:100%;" onclick="signOut()">Выйти</button>`;
+      searchWrap.style.display = 'block';
+    } else {
+      authArea.innerHTML = `<button class="btn btn-glint" style="width:100%;" onclick="openLoginModal()">Войти</button>`;
+      searchWrap.style.display = 'none';
+      clearSearch();
+    }
+  }
+
+  async function signIn(e) {
+    burstParticles(e, ['✦', '•']);
+    const email = document.getElementById('loginEmail').value.trim();
+    const password = document.getElementById('loginPassword').value;
+    const { error } = await sb.auth.signInWithPassword({ email, password });
+    if (error) return alert('Ошибка входа: ' + error.message);
+    closeModals();
+  }
+
+  async function signOut() {
+    await sb.auth.signOut();
+  }
+
+  async function openTrailer(mediaId, type, title) {
+    const modal = document.getElementById('videoModal');
+    const wrap = document.getElementById('videoFrameWrap');
+    document.getElementById('videoModalTitle').innerText = `${title} — Трейлер`;
+    wrap.innerHTML = `<div style="color:#fff;display:flex;align-items:center;justify-content:center;height:100%;">Загрузка видео...</div>`;
+    modal.style.display = 'flex';
+
+    try {
+      const mType = type === 'tv' ? 'tv' : 'movie';
+      let res = await fetch(`https://api.themoviedb.org/3/${mType}/${mediaId}/videos?api_key=${TMDB_API_KEY}&language=ru-RU`);
+      let data = await res.json();
+      let videos = data.results || [];
+
+      if (!videos.length) {
+        res = await fetch(`https://api.themoviedb.org/3/${mType}/${mediaId}/videos?api_key=${TMDB_API_KEY}&language=en-US`);
+        data = await res.json();
+        videos = data.results || [];
+      }
+
+      const trailer = videos.find(v => v.site === 'YouTube' && v.type === 'Trailer') || videos.find(v => v.site === 'YouTube');
+      if (trailer) {
+        wrap.innerHTML = `<iframe src="https://www.youtube.com/embed/${trailer.key}?autoplay=1" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
+      } else {
+        wrap.innerHTML = `<div style="color:#fff;display:flex;align-items:center;justify-content:center;height:100%;">Трейлер не найден в базе TMDB</div>`;
+      }
+    } catch (err) {
+      wrap.innerHTML = `<div style="color:#fff;display:flex;align-items:center;justify-content:center;height:100%;">Ошибка загрузки видео</div>`;
+    }
+  }
+
+  function closeVideoModal() {
+    document.getElementById('videoModal').style.display = 'none';
+    document.getElementById('videoFrameWrap').innerHTML = '';
+  }
+
+  async function loadRecommendations() {
+    const row = document.getElementById('recRow');
+    const heading = document.getElementById('recHeading');
+
+    try {
+      let items = [];
+      const topRated = allReviews.filter(r => r.rating >= 7 && r.media_id);
+
+      if (topRated.length > 0) {
+        const seed = topRated[Math.floor(Math.random() * topRated.length)];
+        const mType = seed.type === 'tv' ? 'tv' : 'movie';
+        heading.innerText = `Похожее на «${seed.title}»`;
+        const res = await fetch(`https://api.themoviedb.org/3/${mType}/${seed.media_id}/recommendations?api_key=${TMDB_API_KEY}&language=ru-RU`);
+        if (res.ok) {
+          const data = await res.json();
+          items = (data.results || []).map(i => ({ ...i, media_type: mType }));
+        }
+      }
+
+      if (!items.length) {
+        heading.innerText = 'Популярное на этой неделе';
+        const res = await fetch(`https://api.themoviedb.org/3/trending/all/week?api_key=${TMDB_API_KEY}&language=ru-RU`);
+        if (res.ok) {
+          const data = await res.json();
+          items = (data.results || []).filter(i => i.media_type === 'movie' || i.media_type === 'tv');
+        }
+      }
+
+      const existing = new Set(allReviews.map(r => r.media_id));
+      const filtered = items.filter(i => !existing.has(i.id));
+
+      const heroItem = filtered.find(i => i.backdrop_path) || filtered[0];
+      const heroBanner = document.getElementById('heroBanner');
+      if (heroItem) {
+        const hTitle = heroItem.title || heroItem.name;
+        const hPoster = heroItem.poster_path ? IMG_W500 + heroItem.poster_path : '';
+        document.getElementById('heroBg').src = heroItem.backdrop_path ? IMG_ORIG + heroItem.backdrop_path : hPoster;
+        document.getElementById('heroTag').innerText = heroItem.media_type === 'tv' ? 'Рекомендуемый сериал' : 'Рекомендуемый фильм';
+        document.getElementById('heroTitle').innerText = hTitle;
+        document.getElementById('heroDesc').innerText = heroItem.overview || 'Подборка на основе ваших предпочтений.';
+        document.getElementById('heroTrailerBtn').onclick = () => openTrailer(heroItem.id, heroItem.media_type, hTitle);
+
+        const rateBtn = document.getElementById('heroRateBtn');
+        if (currentUser) {
+          rateBtn.style.display = 'inline-flex';
+          const payload = encodeURIComponent(JSON.stringify({ media_id: heroItem.id, title: hTitle, poster: hPoster, type: heroItem.media_type }));
+          rateBtn.onclick = () => openNewRateModal(payload);
+        } else {
+          rateBtn.style.display = 'none';
+        }
+        heroBanner.style.display = 'block';
+      }
+
+      row.innerHTML = filtered.slice(0, 16).map(item => {
+        const title = item.title || item.name;
+        const year = (item.release_date || item.first_air_date || '').slice(0, 4);
+        const poster = item.poster_path ? IMG_W500 + item.poster_path : '';
+        const score = item.vote_average ? item.vote_average.toFixed(1) : '—';
+        const typeText = item.media_type === 'tv' ? 'Сериал' : 'Фильм';
+        const payload = encodeURIComponent(JSON.stringify({ media_id: item.id, title, poster, type: item.media_type }));
+
+        return `
+          <div class="rec-card">
+            <div class="rec-poster" onclick="openTrailer(${item.id}, '${item.media_type}', '${title.replace(/'/g, "\'")}')">
+              <img src="${poster || FALLBACK}" alt="${title}">
+              <span class="rec-score">★ ${score}</span>
+              <div class="rec-quick-actions" onclick="event.stopPropagation()">
+                <button class="icon-pill" title="Трейлер" onclick="openTrailer(${item.id}, '${item.media_type}', '${title.replace(/'/g, "\'")}')">▶</button>
+                ${currentUser ? `<button class="icon-pill" title="В закладки" onclick="addToWatchlist(event, ${item.id}, '${title.replace(/'/g, "\'")}', '${poster}', '${item.media_type}')">+</button>` : ''}
+              </div>
+            </div>
+            <div class="rec-meta">
+              <div class="rec-name">${title}</div>
+              <div class="rec-year">${typeText}${year ? ' · ' + year : ''}</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    } catch (e) {
+      document.getElementById('recSection').style.display = 'none';
+    }
+  }
+
+  function scrollRec(offset) {
+    document.getElementById('recRow').scrollBy({ left: offset, behavior: 'smooth' });
+  }
+
+  function handleSearch(e) {
+    clearTimeout(searchTimer);
+    if (e.key === 'Enter') return searchTMDB();
+    searchTimer = setTimeout(searchTMDB, 400);
+  }
+
+  function clearSearch() {
+    document.getElementById('searchInput').value = '';
+    document.getElementById('searchDropdown').style.display = 'none';
+    document.getElementById('searchResults').innerHTML = '';
+  }
+
+  async function searchTMDB() {
+    const q = document.getElementById('searchInput').value.trim();
+    const drop = document.getElementById('searchDropdown');
+    const grid = document.getElementById('searchResults');
+    if (!q) { clearSearch(); return; }
+
+    drop.style.display = 'block';
+    grid.innerHTML = '<p style="color:var(--text-muted);font-size:13px;">Поиск...</p>';
+
+    try {
+      const res = await fetch(`https://api.themoviedb.org/3/search/multi?api_key=${TMDB_API_KEY}&language=ru-RU&query=${encodeURIComponent(q)}`);
+      const data = await res.json();
+      const items = (data.results || []).filter(i => i.media_type === 'movie' || i.media_type === 'tv').slice(0, 12);
+
+      if (!items.length) {
+        grid.innerHTML = '<p style="color:var(--text-muted);font-size:13px;">Ничего не найдено.</p>';
+        return;
+      }
+
+      grid.innerHTML = items.map(item => {
+        const title = item.title || item.name;
+        const year = (item.release_date || item.first_air_date || '').slice(0, 4);
+        const poster = item.poster_path ? IMG_W500 + item.poster_path : '';
+        const typeText = item.media_type === 'tv' ? 'Сериал' : 'Фильм';
+        const payload = encodeURIComponent(JSON.stringify({ media_id: item.id, title, poster, type: item.media_type }));
+
+        return `
+          <div class="rec-card" style="flex:none;" onclick="openNewRateModal('${payload}')">
+            <div class="rec-poster">
+              <img src="${poster || FALLBACK}" alt="${title}">
+            </div>
+            <div class="rec-meta">
+              <div class="rec-name">${title}</div>
+              <div class="rec-year">${typeText}${year ? ' · ' + year : ''}</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    } catch (err) {
+      grid.innerHTML = '<p style="color:var(--danger);font-size:13px;">Ошибка подключения к TMDB.</p>';
+    }
+  }
+
+  async function addToWatchlist(e, mediaId, title, poster, type) {
+    burstParticles(e, ['★', '✦']);
+    const { error } = await sb.from('reviews').insert([{
+      media_id: mediaId,
+      title: title,
+      poster: poster,
+      type: type,
+      rating: 0,
+      watchlist: true
+    }]);
+    if (error) return alert('Ошибка: ' + error.message);
+    await loadReviews();
+  }
+
+  async function loadReviews() {
+    const { data, error } = await sb.from('reviews').select('*').order('created_at', { ascending: false });
+    if (error) return;
+    allReviews = data || [];
+    updateStats();
+    renderReviews();
+  }
+
+  function updateStats() {
+    const movies = allReviews.filter(r => r.type === 'movie' && !r.watchlist).length;
+    const tv = allReviews.filter(r => r.type === 'tv' && !r.watchlist).length;
+    const watch = allReviews.filter(r => r.watchlist).length;
+    
+    document.getElementById('countAll').innerText = movies + tv;
+    document.getElementById('countMovies').innerText = movies;
+    document.getElementById('countTv').innerText = tv;
+    document.getElementById('countWatchlist').innerText = watch;
+
+    const rated = allReviews.filter(r => !r.watchlist);
+    if (rated.length > 0) {
+      const sum = rated.reduce((acc, r) => acc + (Number(r.rating) || 0), 0);
+      document.getElementById('statAvg').innerText = (sum / rated.length).toFixed(1) + ' / 10';
+      document.getElementById('statTop').innerText = rated.filter(r => r.rating >= 9).length;
+    } else {
+      document.getElementById('statAvg').innerText = '—';
+      document.getElementById('statTop').innerText = '0';
+    }
+  }
+
+  function renderStarsHTML(score) {
+    if (score === 0) return '';
+    const filledCount = Math.round((Number(score) || 0) / 2);
+    let html = '';
+    for (let i = 1; i <= 5; i++) {
+      html += `<span style="color:${i <= filledCount ? 'var(--gold)' : '#d2d2d7'};font-size:14px;">★</span>`;
+    }
+    return `<div class="stars-display"><div>${html}</div><span class="score-tag">${score} / 10</span></div>`;
+  }
+
+  function renderReviews() {
+    const grid = document.getElementById('reviewsGrid');
+    const title = document.getElementById('gridTitle');
+    let list = [];
+
+    if (currentFilter === 'watchlist') {
+      list = allReviews.filter(r => r.watchlist);
+      title.innerText = 'Хочу посмотреть';
+    } else {
+      list = currentFilter === 'all' ? allReviews.filter(r => !r.watchlist) : allReviews.filter(r => r.type === currentFilter && !r.watchlist);
+      title.innerText = 'Коллекция оценок';
+    }
+
+    if (currentSort === 'rating') list.sort((a, b) => (b.rating || 0) - (a.rating || 0));
+
+    if (!list.length) {
+      grid.innerHTML = '<p style="color:var(--text-muted);font-size:14px;">Пока здесь нет записей.</p>';
+      return;
+    }
+
+    grid.innerHTML = list.map((item, idx) => `
+      <article class="card" style="animation-delay:${Math.min(idx * 0.04, 0.35)}s">
+        <div class="poster-box">
+          <div class="card-top-badges">
+            <span class="glass-badge">${item.type === 'tv' ? 'Сериал' : 'Фильм'}</span>
+          </div>
+          <img src="${item.poster || FALLBACK}" alt="${item.title}">
+          ${item.media_id ? `<button class="trailer-trigger" onclick="openTrailer(${item.media_id}, '${item.type}', '${item.title.replace(/'/g, "\'")}')">▶ Трейлер</button>` : ''}
+        </div>
+        <div class="card-body">
+          <div class="card-title">${item.title}</div>
+          ${renderStarsHTML(item.rating)}
+          <div class="card-comment">${item.comment || ''}</div>
+          ${currentUser ? `
+            <div class="card-footer">
+              ${item.watchlist ? `<button class="btn btn-sm btn-glint" onclick="rateFromWatchlist(${item.id})">Оценить</button>` : `<button class="btn btn-sm" onclick="openEditModal(${item.id})">Изменить</button>`}
+              <button class="btn btn-sm btn-danger" onclick="deleteReview(${item.id})">Удалить</button>
+            </div>
+          ` : ''}
+        </div>
+      </article>
+    `).join('');
+  }
+
+  async function saveReview(e) {
+    burstParticles(e, ['★', '✦', '•']);
+    const comment = document.getElementById('rateComment').value.trim();
+
+    if (editingReviewId) {
+      const { error } = await sb.from('reviews').update({ rating: selectedRating, comment, watchlist: false }).eq('id', editingReviewId);
+      if (error) return alert('Ошибка: ' + error.message);
+    } else if (selectedMedia) {
+      const { error } = await sb.from('reviews').insert([{
+        media_id: selectedMedia.media_id,
+        title: selectedMedia.title,
+        poster: selectedMedia.poster,
+        type: selectedMedia.type,
+        rating: selectedRating,
+        comment,
+        watchlist: false
+      }]);
+      if (error) return alert('Ошибка: ' + error.message);
+      clearSearch();
+    }
+
+    closeModals();
+    await loadReviews();
+    await loadRecommendations();
+  }
+
+  async function deleteReview(id) {
+    if (!confirm('Удалить эту запись?')) return;
+    const { error } = await sb.from('reviews').delete().eq('id', id);
+    if (error) return alert('Ошибка: ' + error.message);
+    await loadReviews();
+    await loadRecommendations();
+  }
+
+  function setFilter(type, btn) {
+    currentFilter = type;
+    document.querySelectorAll('.nav-item:not(.sort-nav)').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    renderReviews();
+  }
+
+  function setSort(mode, btn) {
+    currentSort = mode;
+    document.querySelectorAll('.sort-nav').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    renderReviews();
+  }
+
+  function openLoginModal() {
+    document.getElementById('loginModal').style.display = 'flex';
+  }
+
+  function openNewRateModal(encoded) {
+    editingReviewId = null;
+    selectedMedia = JSON.parse(decodeURIComponent(encoded));
+    document.getElementById('rateModalTitle').innerText = selectedMedia.title;
+    selectedRating = 8;
+    highlightStars(selectedRating);
+    document.getElementById('rateComment').value = '';
+    document.getElementById('rateModal').style.display = 'flex';
+  }
+
+  function rateFromWatchlist(id) {
+    const item = allReviews.find(r => r.id === id);
+    if (!item) return;
+    editingReviewId = id;
+    selectedMedia = null;
+    document.getElementById('rateModalTitle').innerText = item.title;
+    selectedRating = 8;
+    highlightStars(selectedRating);
+    document.getElementById('rateComment').value = item.comment || '';
+    document.getElementById('rateModal').style.display = 'flex';
+  }
+
+  function openEditModal(id) {
+    const item = allReviews.find(r => r.id === id);
+    if (!item) return;
+    selectedMedia = null;
+    editingReviewId = id;
+    document.getElementById('rateModalTitle').innerText = item.title;
+    selectedRating = Math.round(item.rating) || 8;
+    highlightStars(selectedRating);
+    document.getElementById('rateComment').value = item.comment || '';
+    document.getElementById('rateModal').style.display = 'flex';
+  }
+
+  function closeModals() {
+    document.querySelectorAll('.modal-backdrop').forEach(m => m.style.display = 'none');
+    document.getElementById('videoFrameWrap').innerHTML = '';
+  }
+
+  init();
+</script>
+</body>
+</html>
